@@ -1,0 +1,84 @@
+name: Update asset converter submodule in Spellcross Reloaded
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'include/**'
+      - 'vendor/**'
+      - 'cmake/**'
+      - 'tests/**'
+      - 'examples/**'
+      - 'CMakeLists.txt'
+      - 'Build.ps1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-converter-to-spellcross-reloaded
+  cancel-in-progress: false
+
+jobs:
+  update-game-submodule:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check cross-repository token
+        shell: bash
+        env:
+          RELOADED_TOKEN: ${{ secrets.RELOADED_MAIN_TOKEN }}
+        run: |
+          if [ -z "$RELOADED_TOKEN" ]; then
+            echo "::error::Configure RELOADED_MAIN_TOKEN in this repository with Contents read/write access to luboshorak/spellcross-reloaded."
+            exit 1
+          fi
+
+      - name: Check out Spellcross Reloaded
+        uses: actions/checkout@v6
+        with:
+          repository: luboshorak/spellcross-reloaded
+          ref: main
+          token: ${{ secrets.RELOADED_MAIN_TOKEN }}
+          path: reloaded
+          persist-credentials: true
+
+      - name: Update submodule to latest converter main
+        shell: bash
+        working-directory: reloaded
+        run: |
+          set -euo pipefail
+
+          git config user.name "spellcross-converter-sync[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Retry if another update (e.g. editor sync) wins the race to main.
+          for attempt in 1 2 3; do
+            git fetch origin main
+            git reset --hard origin/main
+
+            git submodule sync -- external/asset-converter
+            git submodule update --init --remote --checkout external/asset-converter
+
+            converter_sha="$(git -C external/asset-converter rev-parse --short=12 HEAD)"
+            echo "Converter main commit: $converter_sha"
+
+            if git diff --quiet -- external/asset-converter; then
+              echo "Spellcross Reloaded already points at this converter commit."
+              exit 0
+            fi
+
+            git add external/asset-converter
+            git commit -m "chore: update asset converter submodule to $converter_sha"
+
+            # Only ordinary fast-forward pushes; never force-overwrite game changes.
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            sleep "$((attempt * 2))"
+          done
+
+          echo "::error::Failed to update Reloaded main after three attempts."
+          exit 1
